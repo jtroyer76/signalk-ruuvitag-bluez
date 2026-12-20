@@ -297,12 +297,45 @@ t('a bus error during start() after stop() fails start(), not a reconnect', asyn
   const starting = s.start()
   await new Promise((r) => setImmediate(r)) // suspended in GetManagedObjects
   bus.emit('error', new Error('bus dropped mid-connect'))
-  await new Promise((r) => setImmediate(r))
+  await assert.rejects(starting, /bus dropped mid-connect/)
   assert.equal(s.reconnecting, false)
   assert.equal(s.reconnectTimer, null)
+  assert.equal(s.bus, null, 'failed start() releases its connection')
+  assert.equal(bus.disconnected, true)
+  // The abandoned connect resuming later must not resurrect any state.
   gate.resolve()
-  await starting
+  await new Promise((r) => setImmediate(r))
+  assert.equal(s.established, false)
+  assert.equal(bus.startDiscoveryCalls, 0)
   await s.stop()
+})
+
+t('a bus error before the first connect completes rejects start() instead of hanging', async () => {
+  const { logger } = silentLogger()
+  const s = new BluezScanner({ manufacturerId: RUUVI, logger })
+  const gate = deferred() // never resolved: the bus never answers
+  const bus = fakeSystemBus({ gate: gate.promise })
+  busQueue.push(bus)
+  const starting = s.start()
+  await new Promise((r) => setImmediate(r))
+  bus.emit('error', new Error('connect ENOENT /var/run/dbus/system_bus_socket'))
+  await assert.rejects(starting, /ENOENT/)
+  assert.equal(s.reconnecting, false)
+  await s.stop()
+})
+
+t('teardown does not wait forever on StopDiscovery over a dead connection', async () => {
+  const { logger } = silentLogger()
+  const s = new BluezScanner({ manufacturerId: RUUVI, logger })
+  const bus = fakeSystemBus()
+  busQueue.push(bus)
+  await s.start()
+  s.adapter.StopDiscovery = () => new Promise(() => {}) // never settles
+  const t0 = Date.now()
+  await s.stop()
+  const ms = Date.now() - t0
+  assert.ok(ms < 5000, `stop() took ${ms} ms`)
+  assert.equal(bus.disconnected, true)
 })
 
 // A test awaiting a promise that never settles empties the event loop, and

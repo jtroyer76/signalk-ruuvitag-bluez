@@ -191,6 +191,8 @@ The plugin supervises its own BlueZ connection:
   reset) and restarts it. All tags being out of range looks the same, so
   this isn't reported as an error: the message only appears with the
   plugin's debug log on.
+- If BlueZ can't be reached when Signal K starts, the plugin fails to
+  start and shows the error in the admin UI instead of hanging.
 
 ## Troubleshooting
 
@@ -205,6 +207,7 @@ log*) to see connection and discovery messages in the server log.
 | `The name org.bluez was not provided by any .service files` | `bluetoothd` isn't running: `sudo systemctl enable --now bluetooth`. |
 | `No BlueZ adapter found. Is bluetoothd running?` | BlueZ is running but has no controller. Check `bluetoothctl list` and `rfkill list`; on a Pi, make sure Bluetooth isn't disabled with `dtoverlay=disable-bt` in `config.txt`. |
 | `org.bluez.Error.Blocked` or `Failed` when powering on | The radio is soft-blocked: `sudo rfkill unblock bluetooth`. |
+| `no answer from BlueZ over D-Bus within 30s` | `bluetoothd` is hung. `sudo systemctl restart bluetooth`; the plugin reconnects by itself. |
 | No tags appear in the plugin config | Check that `bluetoothctl scan on` shows the tags. Tags appear only after their first advertisement. The plugin decodes Ruuvi data formats 5 (RAWv2) and 3 (RAWv1). |
 | Tags appear but no data in Signal K | Tick **Enabled** for the tag and save. |
 | Data stops after `systemctl restart bluetooth` | It resumes within about 60 s (the stall watchdog). If it doesn't, please open an issue with the debug log. |

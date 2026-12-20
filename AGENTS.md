@@ -18,7 +18,7 @@ A Signal K server plugin that publishes RuuviTag data by talking to BlueZ over D
 
 - `index.js`: plugin entry. Config schema, tag matching, Signal K deltas and metadata.
 - `decoder.js`: RuuviTag payload decoding (RAWv2 / data format 5).
-- `scanner.js`: `BluezScanner`. Finds the adapter, runs LE discovery with `DuplicateData=true`, emits `advertisement` events, and supervises its own connection (bus error handler, 60 s liveness watchdog, capped-backoff reconnect).
+- `scanner.js`: `BluezScanner`. Finds the adapter, runs LE discovery with `DuplicateData=true`, emits `advertisement` events, and supervises its own connection (bus error handler, 60 s liveness watchdog, capped-backoff reconnect, bounded connect and teardown waits).
 - `*.test.js`: plain Node tests, one file per module, plus `integration.test.js`.
 - `fake-bluez.js`: test helper, an in-process fake dbus-daemon + bluetoothd that speaks the D-Bus wire protocol over TCP. Not shipped.
 
@@ -56,6 +56,8 @@ A Signal K server plugin that publishes RuuviTag data by talking to BlueZ over D
 ## Known pitfalls
 
 - **Use `@particle/dbus-next`, not `dbus-next`.** Upstream `dbus-next` 0.10.2 is unmaintained, never sends `RemoveMatch`, and pulls in the native `usocket` addon, which crashes on Node 23+ (`util.isError`) and carries every `npm audit` finding. The fork fixes `RemoveMatch`, but still never subscribe to signals per device through proxy objects: BlueZ churns devices constantly. Use the single `path_namespace='/org/bluez'` `PropertiesChanged` match in `scanner.js`.
+- **dbus-next calls have no timeout.** A call on a connection that never came up (missing socket) or has closed never settles. Anything supervision awaits must be bounded (`withTimeout` in `scanner.js`), or a reconnect wedges for good.
+- **dbus-next doesn't report a clean socket close as `'error'`** (only the first write afterwards fails). Such a drop is caught by the liveness watchdog, not the bus error handler.
 - **BlueZ constantly removes and re-adds device objects** as they go stale, including every nearby BLE device, not just RuuviTags. Code that does anything per device must be idempotent and must clean up after itself.
 - **dbus-next keeps emitting `'error'` on a bus after `disconnect()`.** Error handlers must ignore buses that have been replaced.
 - **Signal K calls `stop()`/`start()` on every config save**, possibly in the middle of a reconnect. Async setup must check, after each `await`, that it hasn't been superseded.

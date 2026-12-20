@@ -41,6 +41,11 @@ const RECONNECT_MAX_MS = 30_000
 // and reconnect. Armed on the first sighting so an install with no tags in
 // range doesn't reconnect in a loop.
 const LIVENESS_TIMEOUT_MS = 60_000
+// dbus-next has no method-call timeout, and a call on a connection that never
+// came up (socket missing, dbus-daemon restarting) or has closed stays
+// pending forever. Bound the waits that would otherwise wedge supervision.
+const CONNECT_TIMEOUT_MS = 30_000
+const STOP_DISCOVERY_TIMEOUT_MS = 2_000
 
 // One subscription for every device's PropertiesChanged, routed by object
 // path in _onMessage(). Per-device proxies would add one D-Bus match rule
@@ -54,6 +59,15 @@ const PROPS_MATCH_RULE =
   "member='PropertiesChanged',path_namespace='/org/bluez'"
 
 const nextReconnectDelay = (current) => Math.min(current * 2, RECONNECT_MAX_MS)
+
+// Reject with `message` if `promise` hasn't settled within `ms`.
+function withTimeout(promise, ms, message) {
+  let timer
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(message)), ms)
+  })
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer))
+}
 
 const unwrap = (v) => (v && v.value !== undefined ? v.value : v)
 
@@ -104,7 +118,13 @@ class BluezScanner extends EventEmitter {
     this.reconnectDelay = RECONNECT_BASE_MS
     // First connect fails loudly (SignalK marks the plugin errored); only
     // drops after a successful connect are self-healed.
-    await this._establish()
+    try {
+      await this._establish()
+    } catch (e) {
+      // Don't keep a half-set-up connection open for a run that failed.
+      await this._teardown()
+      throw e
+    }
   }
 
   async stop() {
@@ -131,9 +151,20 @@ class BluezScanner extends EventEmitter {
     // for its whole life. dbus-next keeps emitting 'error' on a bus after
     // disconnect(), so an error from a bus that has since been replaced must
     // not tear down the current one.
+    //
+    // While still connecting, a bus error fails this attempt instead: the
+    // pending calls would otherwise never settle, so start() would hang
+    // without marking the plugin errored, and a reconnect would never retry.
+    let failConnect
+    const connectFailed = new Promise((_, reject) => { failConnect = reject })
     this._busErrorHandler = (err) => {
       if (bus !== this.bus) {
         this.logger.debug(`dbus error on replaced connection: ${err.message}`)
+        return
+      }
+      if (!this.established) {
+        this.logger.debug(`dbus error while not connected: ${err.message}`)
+        failConnect(err)
         return
       }
       this.logger.error(`dbus error: ${err.message}`)
@@ -142,7 +173,11 @@ class BluezScanner extends EventEmitter {
     this.bus.on('error', this._busErrorHandler)
 
     try {
-      return await this._connect(bus)
+      return await withTimeout(
+        Promise.race([this._connect(bus), connectFailed]),
+        CONNECT_TIMEOUT_MS,
+        `no answer from BlueZ over D-Bus within ${CONNECT_TIMEOUT_MS / 1000}s`,
+      )
     } catch (e) {
       // A run that stop()/start() superseded fails against its disconnected
       // bus; its error belongs to nobody and must not tear down the new run.
@@ -235,7 +270,9 @@ class BluezScanner extends EventEmitter {
     try {
       await adapter.StartDiscovery()
     } catch (e) {
-      if (!/AlreadyExists|InProgress/i.test(e.message || '')) throw e
+      // The D-Bus error name (org.bluez.Error.InProgress) is in e.type;
+      // e.message is BlueZ's human-readable text ("In Progress").
+      if (!/AlreadyExists|InProgress/i.test(`${e.type || ''} ${e.message || ''}`)) throw e
       this.logger.info('Discovery already running (another DBus client owns it) - continuing')
     }
     if (superseded()) return false
@@ -299,7 +336,11 @@ class BluezScanner extends EventEmitter {
     }
     if (this.bus) {
       try {
-        if (this.adapter) await this.adapter.StopDiscovery()
+        // Bounded: on a connection that has already closed this call never
+        // settles, and teardown has to finish for the reconnect to happen.
+        if (this.adapter) {
+          await withTimeout(this.adapter.StopDiscovery(), STOP_DISCOVERY_TIMEOUT_MS, 'StopDiscovery timed out')
+        }
       } catch (e) {
         this.logger.debug(`StopDiscovery error: ${e.message}`)
       }
