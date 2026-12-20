@@ -157,6 +157,25 @@ t('decode: truncated format-5 buffer returns null', () => {
   assert.equal(decode(Buffer.from([0x05, 0x12, 0xfc])), null)
 })
 
+t('decode: truncated format-3 buffer returns null', () => {
+  assert.equal(decode(Buffer.from('03641A1ECE1E0000000003E80B', 'hex')), null) // 13 of 14 bytes
+})
+
+t('decode: one byte short of a full format-5 frame returns null', () => {
+  const full = Buffer.from('0512FC5394C37C0004FFFC040CAC364200CDCBB8334C884F', 'hex')
+  assert.equal(decode(full.subarray(0, 23)), null)
+})
+
+t('decode: trailing bytes after a format-5 frame are ignored', () => {
+  const buf = Buffer.concat([
+    Buffer.from('0512FC5394C37C0004FFFC040CAC364200CDCBB8334C884F', 'hex'),
+    Buffer.from('deadbeef', 'hex'),
+  ])
+  const r = decode(buf)
+  near(r.temperature, 24.30)
+  assert.equal(r.mac, 'CB:B8:33:4C:88:4F')
+})
+
 t('decode: empty / null input returns null', () => {
   assert.equal(decode(Buffer.alloc(0)), null)
   assert.equal(decode(null), null)
