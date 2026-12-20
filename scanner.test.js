@@ -70,7 +70,7 @@ function fakeSystemBus({ gate, devices = {} } = {}) {
 
 // scanner.js calls dbus.systemBus() through the module object, so replacing
 // it here hands each _establish() the next queued fake.
-const dbus = require('dbus-next')
+const dbus = require('@particle/dbus-next')
 const busQueue = []
 dbus.systemBus = () => {
   if (!busQueue.length) throw new Error('test did not queue a fake bus')

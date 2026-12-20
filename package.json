@@ -30,7 +30,7 @@
     "node": ">=20"
   },
   "dependencies": {
-    "dbus-next": "^0.10.2"
+    "@particle/dbus-next": "^0.11.4"
   },
   "files": [
     "index.js",
