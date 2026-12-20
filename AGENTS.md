@@ -14,12 +14,13 @@ If you are an agent:
 
 ## What this is
 
-A Signal K server plugin that publishes RuuviTag data by talking to BlueZ over D-Bus (`dbus-next`), not raw HCI sockets, so it coexists with other BlueZ clients such as `signalk-victron-ble`.
+A Signal K server plugin that publishes RuuviTag data by talking to BlueZ over D-Bus (`@particle/dbus-next`, a maintained fork of `dbus-next` with the same API), not raw HCI sockets, so it coexists with other BlueZ clients such as `signalk-victron-ble`.
 
 - `index.js`: plugin entry. Config schema, tag matching, Signal K deltas and metadata.
 - `decoder.js`: RuuviTag payload decoding (RAWv2 / data format 5).
 - `scanner.js`: `BluezScanner`. Finds the adapter, runs LE discovery with `DuplicateData=true`, emits `advertisement` events, and supervises its own connection (bus error handler, 60 s liveness watchdog, capped-backoff reconnect).
-- `*.test.js`: plain Node tests, one file per module.
+- `*.test.js`: plain Node tests, one file per module, plus `integration.test.js`.
+- `fake-bluez.js`: test helper, an in-process fake dbus-daemon + bluetoothd that speaks the D-Bus wire protocol over TCP. Not shipped.
 
 ## AI use and attribution
 
@@ -32,12 +33,13 @@ A Signal K server plugin that publishes RuuviTag data by talking to BlueZ over D
 
 - Conventional commit subjects: `fix(scanner): …`, `feat: …`, `test(scanner): …`, `ci: …`.
 - Explain the *why* in the body: the failure mode and how it showed up.
-- PRs are squash-merged. `main` is protected: CI (`test (20)`, `test (22)`) must pass.
+- PRs are squash-merged. `main` is protected: CI (`test (20)`, `test (22)`) must pass; `test (24)` runs too.
 
 ## Testing
 
 - `npm test` runs every suite. No framework: each `*.test.js` is a script that exits non-zero on failure.
-- `scanner.test.js` runs against a fake system bus (it replaces `dbus.systemBus()`), so it can't catch real BlueZ/D-Bus behaviour. Changes to `scanner.js` also need an on-device check on a Linux host with `bluetoothd`. Useful checks:
+- `scanner.test.js` runs against an object-level fake bus (it replaces `dbus.systemBus()`).
+- `integration.test.js` runs the real D-Bus library, `scanner.js` and `index.js` against `fake-bluez.js` (via `DBUS_SYSTEM_BUS_ADDRESS=tcp:…`). It catches library, marshalling and recovery problems, but `fake-bluez.js` only implements what the scanner calls and doesn't filter by match rule, so it can't catch real BlueZ behaviour. Changes to `scanner.js` also need an on-device check on a Linux host with `bluetoothd`. Useful checks:
   - `sudo systemctl restart bluetooth`: data should resume after the 60 s watchdog without restarting Signal K.
   - Saving the plugin config (stop/start): no gap, no doubled readings.
   - D-Bus match rules for the Signal K connection stay constant over hours:
@@ -53,7 +55,7 @@ A Signal K server plugin that publishes RuuviTag data by talking to BlueZ over D
 
 ## Known pitfalls
 
-- **dbus-next 0.10.2 never sends `RemoveMatch`** (swapped `hasOwnProperty` arguments in `lib/bus.js`), and it is unmaintained. Never subscribe to signals per device through proxy objects: each subscription leaks a match rule until the bus limit (2048) is hit. Use the single `path_namespace='/org/bluez'` `PropertiesChanged` match in `scanner.js`.
+- **Use `@particle/dbus-next`, not `dbus-next`.** Upstream `dbus-next` 0.10.2 is unmaintained, never sends `RemoveMatch`, and pulls in the native `usocket` addon, which crashes on Node 23+ (`util.isError`) and carries every `npm audit` finding. The fork fixes `RemoveMatch`, but still never subscribe to signals per device through proxy objects: BlueZ churns devices constantly. Use the single `path_namespace='/org/bluez'` `PropertiesChanged` match in `scanner.js`.
 - **BlueZ constantly removes and re-adds device objects** as they go stale, including every nearby BLE device, not just RuuviTags. Code that does anything per device must be idempotent and must clean up after itself.
 - **dbus-next keeps emitting `'error'` on a bus after `disconnect()`.** Error handlers must ignore buses that have been replaced.
 - **Signal K calls `stop()`/`start()` on every config save**, possibly in the middle of a reconnect. Async setup must check, after each `await`, that it hasn't been superseded.

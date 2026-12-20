@@ -33,21 +33,56 @@ container.
 
 ## Requirements
 
-- SignalK Node Server
-- Linux with BlueZ ≥ 5.50 (`bluetoothctl --version`)
-- `bluetoothd` running on the host
-- Node.js 20 or newer
+- Signal K Node Server 2.x
+- **Node.js 22 or 24** (LTS). Node.js 20 still works and is tested in CI, but
+  it is end-of-life and npm prints a harmless `EBADENGINE` warning for one
+  dependency (`sax`) on install.
+- Linux with BlueZ ≥ 5.50 (`bluetoothctl --version`) and `bluetoothd`
+  running. The reference platform is Raspberry Pi OS Trixie (64-bit).
+  Nothing in the plugin is architecture- or distribution-specific, so other
+  Linux systems with BlueZ and a D-Bus system bus (e.g. Bookworm, 32-bit
+  Raspberry Pi OS) should behave the same.
+- No compiler or build tools: the plugin and its dependencies are plain
+  JavaScript, with no native addons and no install scripts.
 
 ## Install
 
-From the SignalK Appstore (once published), or manually:
+From the Signal K Appstore: search for `signalk-ruuvitag-bluez`, install,
+and restart Signal K.
+
+Or manually, as the user that runs Signal K (no `sudo`):
 
 ```
-cd ~/.signalk/node_modules
-git clone https://github.com/<your-fork>/signalk-ruuvitag-bluez.git
-cd signalk-ruuvitag-bluez && npm install
-# restart SignalK
+cd ~/.signalk
+npm install signalk-ruuvitag-bluez
+# restart Signal K, e.g. sudo systemctl restart signalk
 ```
+
+## Permissions
+
+The plugin needs nothing beyond access to BlueZ on the D-Bus system bus.
+It does not need root, `setcap`, raw HCI sockets or extra capabilities.
+Signal K should run as an ordinary user.
+
+To check access, run this as the user that runs Signal K:
+
+```
+busctl --system call org.bluez / org.freedesktop.DBus.ObjectManager GetManagedObjects | head -c 200; echo
+```
+
+Output that starts with `a{oa{sa{sv}}}` means the plugin will work. An
+`Access denied` error means your system's D-Bus policy for BlueZ doesn't
+admit that user. Debian and Raspberry Pi OS admit members of the
+`bluetooth` group, so the one-time fix there is:
+
+```
+sudo usermod -aG bluetooth <signalk-user>
+# log out/in or restart the Signal K service
+```
+
+If the adapter is powered off, the plugin powers it on. That uses the
+same permission, and fails if the radio is blocked by rfkill (see
+Troubleshooting).
 
 ## Configure
 
@@ -144,15 +179,69 @@ is no contention.
 `bluetoothctl scan on` from the same shell also works and is a useful
 debugging move.
 
+## Recovery
+
+The plugin supervises its own BlueZ connection:
+
+- If the D-Bus connection fails (for example dbus-daemon restarts), it
+  reconnects with backoff (1 s, 2 s, 4 s … up to 30 s) until BlueZ answers
+  again.
+- If no RuuviTag advertisement arrives for 60 s after at least one was
+  seen, it assumes discovery has stalled (bluetoothd restart, adapter
+  reset) and restarts it. All tags being out of range looks the same, so
+  this is logged at info level, not as an error.
+
+## Troubleshooting
+
+Turn on the plugin's debug log (Server → Plugin Config → *Enable debug
+log*) to see connection and discovery messages in the server log.
+
+| Symptom | Cause and fix |
+| --- | --- |
+| `TypeError: util.isError is not a function` in `usocket/index.js` | Version 1.1.0 or earlier on Node.js 23+. Update the plugin; versions after 1.1.0 no longer use `usocket`. |
+| `connect ENOENT /var/run/dbus/system_bus_socket` | No D-Bus system bus where the plugin can see it. On a host, check `systemctl status dbus`. In Docker, mount `/var/run/dbus` (see [Docker](#docker)). |
+| `Access denied` / `org.freedesktop.DBus.Error.AccessDenied` | The Signal K user may not talk to BlueZ. See [Permissions](#permissions). |
+| `The name org.bluez was not provided by any .service files` | `bluetoothd` isn't running: `sudo systemctl enable --now bluetooth`. |
+| `No BlueZ adapter found. Is bluetoothd running?` | BlueZ is running but has no controller. Check `bluetoothctl list` and `rfkill list`; on a Pi, make sure Bluetooth isn't disabled with `dtoverlay=disable-bt` in `config.txt`. |
+| `org.bluez.Error.Blocked` or `Failed` when powering on | The radio is soft-blocked: `sudo rfkill unblock bluetooth`. |
+| No tags appear in the plugin config | Check that `bluetoothctl scan on` shows the tags. Tags appear only after their first advertisement. The plugin decodes Ruuvi data formats 5 (RAWv2) and 3 (RAWv1). |
+| Tags appear but no data in Signal K | Tick **Enabled** for the tag and save. |
+| Data stops after `systemctl restart bluetooth` | It resumes within about 60 s (the stall watchdog). If it doesn't, please open an issue with the debug log. |
+
+## Migrating from 1.1.x
+
+Nothing to configure: plugin id, configuration, Signal K paths, units and
+`$source` labels are unchanged. Update the plugin and restart Signal K.
+
+Under the hood, the D-Bus library changed from `dbus-next` (unmaintained)
+to its maintained fork [`@particle/dbus-next`](https://github.com/particle-iot/node-dbus-next),
+which has the same API. This removes the native `usocket` addon (and with it
+the Node.js 24 crash, the node-gyp build at install time and all `npm audit`
+findings). If you patched `node_modules/usocket` by hand as a workaround,
+that patch is no longer needed: the updated plugin doesn't load `usocket`.
+
 ## Tests
 
 ```
 npm test
 ```
 
-Runs `decoder.test.js` against the canonical Ruuvi spec test vector,
-several real captured frames, an all-sentinels frame for invalid-value
-handling, and format 3 (RAWv1) vectors.
+No physical tags or Bluetooth hardware needed:
+
+- `decoder.test.js`: the canonical Ruuvi spec vector, real captured frames,
+  invalid-value sentinels, RAWv1, and malformed or truncated payloads.
+- `index.test.js`: Signal K delta and metadata building (paths, unit
+  conversions) and config handling.
+- `scanner.test.js`: scanner signal routing and reconnect supervision
+  against an object-level fake bus.
+- `integration.test.js`: the real D-Bus client library, `scanner.js` and
+  the plugin talking over a socket to `fake-bluez.js`, an in-process stand-in
+  for dbus-daemon + bluetoothd. It covers adapter availability,
+  connection loss and recovery, malformed advertisements, and plugin
+  start/stop.
+
+These can't reproduce BlueZ itself. After changes to `scanner.js`, also
+check on a Linux host with `bluetoothd` (see [AGENTS.md](AGENTS.md#testing)).
 
 ## Credit
 
@@ -161,7 +250,8 @@ Forked from
 by Mikko Vesikkala (MIT). The schema shape, config conventions, SignalK
 path layout, and unit conversions are all directly from that project —
 this fork swaps the `node-ruuvitag` (noble/HCI) backend for BlueZ-via-DBus
-using [`dbus-next`](https://github.com/dbusjs/node-dbus-next), and adds
+using [`@particle/dbus-next`](https://github.com/particle-iot/node-dbus-next)
+(a maintained fork of [`dbus-next`](https://github.com/dbusjs/node-dbus-next)), and adds
 in-tree Ruuvi RAWv1 / RAWv2 decoders.
 
 ## License
