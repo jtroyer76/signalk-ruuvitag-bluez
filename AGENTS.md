@@ -33,7 +33,7 @@ A Signal K server plugin that publishes RuuviTag data by talking to BlueZ over D
 
 - Conventional commit subjects: `fix(scanner): …`, `feat: …`, `test(scanner): …`, `ci: …`.
 - Explain the *why* in the body: the failure mode and how it showed up.
-- PRs are squash-merged. `main` is protected: CI (`test (20)`, `test (22)`) must pass; `test (24)` runs too.
+- PRs are squash-merged. `main` is protected: CI (`test (20)`, `test (22)`, `test (24)`) must pass.
 
 ## Testing
 
