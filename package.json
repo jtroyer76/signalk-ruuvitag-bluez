@@ -1,6 +1,6 @@
 {
   "name": "signalk-ruuvitag-bluez",
-  "version": "1.1.0",
+  "version": "1.2.0-rc.1",
   "description": "Signal K plugin: RuuviTag data via BlueZ over D-Bus. Drop-in replacement for signalk-ruuvitag-plugin without noble, raw HCI sockets, setcap or privileged Docker; coexists with other Bluetooth plugins and recovers from bluetoothd restarts.",
   "main": "index.js",
   "scripts": {
