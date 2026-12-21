@@ -1,8 +1,9 @@
 // Tests for BluezScanner's signal routing and its reconnect supervision.
-// The fake system bus below stands in for dbus-next: it records AddMatch
+// The fake system bus below stands in for the D-Bus library: it records AddMatch
 // calls and delivers PropertiesChanged as raw 'message' events, the way
 // the scanner's single path_namespace subscription receives them. The
-// real D-Bus I/O needs a live system bus + bluetoothd and is exercised
+// real D-Bus wire protocol is covered by integration.test.js (fake-bluez.js);
+// real BlueZ behaviour needs a live system bus + bluetoothd and is exercised
 // on-device.
 // Run with: node scanner.test.js
 
@@ -70,7 +71,7 @@ function fakeSystemBus({ gate, devices = {} } = {}) {
 
 // scanner.js calls dbus.systemBus() through the module object, so replacing
 // it here hands each _establish() the next queued fake.
-const dbus = require('dbus-next')
+const dbus = require('@particle/dbus-next')
 const busQueue = []
 dbus.systemBus = () => {
   if (!busQueue.length) throw new Error('test did not queue a fake bus')
@@ -304,9 +305,20 @@ t('a bus error during start() after stop() fails start(), not a reconnect', asyn
   await s.stop()
 })
 
+// A test awaiting a promise that never settles empties the event loop, and
+// Node exits 0 before the summary. Count that as a failure instead.
+let current = null
+process.on('exit', () => {
+  if (current === null) return
+  console.error(`FAIL  ${current}`)
+  console.error('      never finished: it awaited a promise that never settles')
+  process.exitCode = 1
+})
+
 let failed = 0
 ;(async () => {
   for (const { name, fn } of tests) {
+    current = name
     try {
       await fn()
       console.log(`ok    ${name}`)
@@ -316,6 +328,7 @@ let failed = 0
       failed++
     }
   }
+  current = null
   console.log(`\n${tests.length - failed}/${tests.length} passed`)
   process.exit(failed ? 1 : 0)
 })()

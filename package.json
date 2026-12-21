@@ -4,7 +4,7 @@
   "description": "Signal K plugin: RuuviTag data via BlueZ over D-Bus. Drop-in replacement for signalk-ruuvitag-plugin without noble, raw HCI sockets, setcap or privileged Docker; coexists with other Bluetooth plugins and recovers from bluetoothd restarts.",
   "main": "index.js",
   "scripts": {
-    "test": "node decoder.test.js && node index.test.js && node scanner.test.js"
+    "test": "node decoder.test.js && node index.test.js && node scanner.test.js && node integration.test.js"
   },
   "keywords": [
     "signalk",
@@ -30,7 +30,7 @@
     "node": ">=20"
   },
   "dependencies": {
-    "dbus-next": "^0.10.2"
+    "@particle/dbus-next": "^0.11.4"
   },
   "files": [
     "index.js",

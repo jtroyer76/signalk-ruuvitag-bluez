@@ -21,11 +21,17 @@
 // Why not node-ble: node-ble's API is shaped around connecting to GATT
 // peripherals; it doesn't expose live PropertiesChanged events for
 // passive scanning. dbus-next is the right primitive here.
+//
+// D-Bus library: @particle/dbus-next, a maintained fork of dbus-next 0.10.2
+// with the same API. Upstream dbus-next is unmaintained and pulls in the
+// optional native addon usocket (node-gyp, NAN), which crashes on Node 23+
+// (util.isError was removed) and carries the npm audit findings. The fork
+// talks to the bus socket with plain node:net.
 
 'use strict'
 
 const EventEmitter = require('node:events')
-const dbus = require('dbus-next')
+const dbus = require('@particle/dbus-next')
 const { Variant, Message, MessageType } = dbus
 
 const RECONNECT_BASE_MS = 1_000
@@ -38,9 +44,11 @@ const LIVENESS_TIMEOUT_MS = 60_000
 
 // One subscription for every device's PropertiesChanged, routed by object
 // path in _onMessage(). Per-device proxies would add one D-Bus match rule
-// per device, and dbus-next 0.10.2 never sends RemoveMatch (swapped
+// per device, and dbus-next 0.10.2 never sent RemoveMatch (swapped
 // hasOwnProperty args in bus.js), so every BlueZ remove/re-add leaked a
 // rule until the bus's max_match_rules_per_connection (2048) was hit.
+// @particle/dbus-next fixes RemoveMatch, but one rule for all devices is
+// still cheaper than subscribing and unsubscribing on BlueZ's churn.
 const PROPS_MATCH_RULE =
   "type='signal',sender='org.bluez',interface='org.freedesktop.DBus.Properties'," +
   "member='PropertiesChanged',path_namespace='/org/bluez'"
