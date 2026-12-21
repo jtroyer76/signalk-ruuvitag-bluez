@@ -189,7 +189,8 @@ The plugin supervises its own BlueZ connection:
 - If no RuuviTag advertisement arrives for 60 s after at least one was
   seen, it assumes discovery has stalled (bluetoothd restart, adapter
   reset) and restarts it. All tags being out of range looks the same, so
-  this is logged at info level, not as an error.
+  this isn't reported as an error: the message only appears with the
+  plugin's debug log on.
 
 ## Troubleshooting
 
