@@ -1,4 +1,5 @@
-// Tests for BluezScanner's signal routing and its reconnect supervision.
+// Tests for BluezScanner's signal routing and its reconnect supervision, plus
+// the plugin's (index.js) start/stop handling around a connect that hangs.
 // The fake system bus below stands in for the D-Bus library: it records AddMatch
 // calls and delivers PropertiesChanged as raw 'message' events, the way
 // the scanner's single path_namespace subscription receives them. The
@@ -26,12 +27,14 @@ const device = (address) => ({ 'org.bluez.Device1': { Address: { value: address 
 // A system bus that _establish() can run against end to end. `devices`
 // seeds GetManagedObjects() with path -> ifaces. `gate`, if given, holds
 // GetManagedObjects() until it resolves, leaving an _establish()
-// suspended mid-flight.
-function fakeSystemBus({ gate, devices = {} } = {}) {
+// suspended mid-flight. `startGate` and `stopGate` do the same for
+// StartDiscovery() and StopDiscovery().
+function fakeSystemBus({ gate, startGate, stopGate, devices = {} } = {}) {
   const bus = new EventEmitter()
   const objectManager = new EventEmitter()
   bus.objectManager = objectManager
   bus.startDiscoveryCalls = 0
+  bus.stopDiscoveryCalls = 0
   bus.addMatches = []
   bus.disconnected = false
   const omIface = {
@@ -44,8 +47,14 @@ function fakeSystemBus({ gate, devices = {} } = {}) {
   }
   const adapterIface = {
     SetDiscoveryFilter: async () => {},
-    StartDiscovery: async () => { bus.startDiscoveryCalls++ },
-    StopDiscovery: async () => {},
+    StartDiscovery: async () => {
+      bus.startDiscoveryCalls++
+      if (startGate) await startGate
+    },
+    StopDiscovery: async () => {
+      bus.stopDiscoveryCalls++
+      if (stopGate) await stopGate
+    },
   }
   const adapterProps = { Get: async () => ({ value: true }), Set: async () => {} }
   bus.getProxyObject = async (_name, path) => {
@@ -88,6 +97,15 @@ const silentLogger = () => {
       error: (m) => log.error.push(m),
     },
   }
+}
+
+// Lets pending promise chains run until `predicate` holds.
+async function until(predicate, what) {
+  for (let i = 0; i < 100; i++) {
+    if (predicate()) return
+    await new Promise((r) => setImmediate(r))
+  }
+  throw new Error(`timed out waiting for ${what}`)
 }
 
 const deferred = () => {
@@ -336,6 +354,86 @@ t('teardown does not wait forever on StopDiscovery over a dead connection', asyn
   const ms = Date.now() - t0
   assert.ok(ms < 5000, `stop() took ${ms} ms`)
   assert.equal(bus.disconnected, true)
+})
+
+// --- plugin lifecycle (index.js) on the same fake bus ---
+
+const createPlugin = require('./index')
+
+// Records setPluginStatus/setPluginError in the order the dashboard sees them.
+const fakeApp = () => {
+  const app = { shown: [], debug: () => {}, error: () => {}, handleMessage: () => {} }
+  app.setPluginStatus = (m) => app.shown.push(`status: ${m}`)
+  app.setPluginError = (m) => app.shown.push(`error: ${m}`)
+  return app
+}
+const activeTimers = () => process.getActiveResourcesInfo().filter((r) => r === 'Timeout').length
+
+// A gated GetManagedObjects stands in for a hung bluetoothd. Releasing the
+// gate lets the abandoned connect finish the way the 30 s timeout would: as a
+// superseded run, so the scanner's start() resolves.
+
+t('plugin: disabled while start() hangs stays stopped, with no status timer', async () => {
+  const app = fakeApp()
+  const plugin = createPlugin(app)
+  const gate = deferred()
+  busQueue.push(fakeSystemBus({ gate: gate.promise }))
+  const timersBefore = activeTimers()
+
+  const starting = plugin.start({})
+  await new Promise((r) => setImmediate(r)) // suspended in GetManagedObjects
+  await plugin.stop()
+  gate.resolve()
+  await starting
+
+  assert.deepEqual(app.shown, ['status: stopped'])
+  assert.equal(activeTimers(), timersBefore, 'no status timer left behind')
+})
+
+t('plugin: a start() that resumes while stop() waits for StopDiscovery stays stopped', async () => {
+  const app = fakeApp()
+  const plugin = createPlugin(app)
+  const startGate = deferred()
+  const stopGate = deferred()
+  const bus = fakeSystemBus({ startGate: startGate.promise, stopGate: stopGate.promise })
+  busQueue.push(bus)
+  const timersBefore = activeTimers()
+
+  const starting = plugin.start({})
+  await until(() => bus.startDiscoveryCalls === 1, 'StartDiscovery')
+  const stopping = plugin.stop()
+  await until(() => bus.stopDiscoveryCalls === 1, 'StopDiscovery') // stop() is waiting
+  startGate.resolve() // the old start finishes inside that wait
+  await starting
+  stopGate.resolve()
+  await stopping
+
+  assert.deepEqual(app.shown, ['status: stopped'])
+  assert.equal(activeTimers(), timersBefore, 'no status timer left behind')
+})
+
+t('plugin: config save while start() hangs keeps the new start\'s error', async () => {
+  const app = fakeApp()
+  const plugin = createPlugin(app)
+  const oldGate = deferred()
+  const newBus = fakeSystemBus({ gate: deferred().promise }) // never answers
+  busQueue.push(fakeSystemBus({ gate: oldGate.promise }), newBus)
+  const timersBefore = activeTimers()
+
+  const oldStart = plugin.start({})
+  await new Promise((r) => setImmediate(r))
+  await plugin.stop() // Signal K: stop, then start with the saved config
+  const newStart = plugin.start({})
+  await new Promise((r) => setImmediate(r))
+  newBus.emit('error', new Error('no answer from BlueZ'))
+  await assert.rejects(newStart, /no answer from BlueZ/)
+  oldGate.resolve() // the old start resumes after the new one failed
+  await oldStart
+
+  assert.equal(app.shown.at(-1), 'error: no answer from BlueZ')
+  assert.ok(!app.shown.some((m) => /scanning/.test(m)), app.shown.join(' | '))
+  assert.equal(activeTimers(), timersBefore, 'no status timer left behind')
+  await plugin.stop()
 })
 
 // A test awaiting a promise that never settles empties the event loop, and

@@ -51,12 +51,15 @@ module.exports = function (app) {
     adsDelivered = 0
     metaSent = new Set()
 
-    scanner = new BluezScanner({
+    // This run's scanner. `scanner` is the current run's; stop() clears it, and
+    // a later start() replaces it.
+    const s = new BluezScanner({
       manufacturerId: RUUVI_MANUFACTURER_ID,
       logger: { debug, info: debug, error: errorLog },
     })
+    scanner = s
 
-    scanner.on('advertisement', ({ address, rssi, manufacturerData }) => {
+    s.on('advertisement',({ address, rssi, manufacturerData }) => {
       const decoded = decode(manufacturerData)
       if (!decoded) return
       adsSeen++
@@ -88,23 +91,32 @@ module.exports = function (app) {
       adsDelivered++
     })
 
-    scanner.on('started', ({ adapterPath }) => {
+    s.on('started', ({ adapterPath }) => {
       debug(`scanner started on ${adapterPath}`)
     })
 
-    scanner.on('error', (e) => {
+    s.on('error', (e) => {
       errorLog(`scanner: ${e.message}`)
       setError(e.message)
     })
 
+    // If the plugin was stopped (disabled, or restarted on config save) while
+    // this start() was still connecting, the run is over: it must not report
+    // "scanning", overwrite the next run's status or error, or leave a status
+    // timer behind. With bluetoothd hung, that can be up to 30 s later.
     try {
-      await scanner.start()
-      setStatus('scanning')
+      await s.start()
     } catch (e) {
+      if (scanner !== s) {
+        debug(`start of a stopped run failed: ${e.message}`)
+        return
+      }
       errorLog(`failed to start scanner: ${e.message}`)
       setError(e.message)
       throw e
     }
+    if (scanner !== s) return
+    setStatus('scanning')
 
     statusTimer = setInterval(() => {
       const enabled = Object.values(config).filter((c) => c && c.enabled).length
@@ -122,9 +134,12 @@ module.exports = function (app) {
       clearInterval(statusTimer)
       statusTimer = null
     }
-    if (scanner) {
-      try { await scanner.stop() } catch (e) { errorLog(`stop: ${e.message}`) }
-      scanner = null
+    // Detach before awaiting: a start() still connecting checks `scanner` when
+    // it resumes, and it may resume while scanner.stop() is in progress.
+    const s = scanner
+    scanner = null
+    if (s) {
+      try { await s.stop() } catch (e) { errorLog(`stop: ${e.message}`) }
     }
     setStatus('stopped')
   }
