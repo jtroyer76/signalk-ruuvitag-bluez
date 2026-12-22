@@ -356,6 +356,32 @@ t('teardown does not wait forever on StopDiscovery over a dead connection', asyn
   assert.equal(bus.disconnected, true)
 })
 
+t('a StartDiscovery reply landing while teardown waits does not revive the run', async () => {
+  const { logger } = silentLogger()
+  const s = new BluezScanner({ manufacturerId: RUUVI, logger })
+  const startGate = deferred()
+  const stopGate = deferred()
+  const bus = fakeSystemBus({ startGate: startGate.promise, stopGate: stopGate.promise })
+  busQueue.push(bus)
+  let started = 0
+  s.on('started', () => started++)
+
+  const starting = s.start()
+  await until(() => bus.startDiscoveryCalls === 1, 'StartDiscovery')
+  const stopping = s.stop()
+  await until(() => bus.stopDiscoveryCalls === 1, 'StopDiscovery') // teardown is waiting
+  startGate.resolve() // the late reply
+  await starting
+  stopGate.resolve()
+  await stopping
+
+  assert.equal(s.established, false, 'established without a bus')
+  assert.equal(s.bus, null)
+  assert.equal(started, 0)
+  assert.equal(bus.disconnected, true)
+  assert.equal(bus.listenerCount('message'), 0)
+})
+
 // --- plugin lifecycle (index.js) on the same fake bus ---
 
 const createPlugin = require('./index')

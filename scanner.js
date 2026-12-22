@@ -334,26 +334,20 @@ class BluezScanner extends EventEmitter {
       clearTimeout(this.livenessTimer)
       this.livenessTimer = null
     }
-    if (this.bus) {
-      try {
-        // Bounded: on a connection that has already closed this call never
-        // settles, and teardown has to finish for the reconnect to happen.
-        if (this.adapter) {
-          await withTimeout(this.adapter.StopDiscovery(), STOP_DISCOVERY_TIMEOUT_MS, 'StopDiscovery timed out')
-        }
-      } catch (e) {
-        this.logger.debug(`StopDiscovery error: ${e.message}`)
-      }
-      if (this.objectManager && this._addedHandler) {
-        try { this.objectManager.off('InterfacesAdded', this._addedHandler) } catch (e) { /* ignore */ }
-      }
-      if (this.objectManager && this._removedHandler) {
-        try { this.objectManager.off('InterfacesRemoved', this._removedHandler) } catch (e) { /* ignore */ }
-      }
-      // No RemoveMatch needed: the rule dies with the connection below.
-      if (this._messageHandler) this.bus.off('message', this._messageHandler)
-      try { this.bus.disconnect() } catch (e) { /* ignore */ }
+    // Detach everything before the first await. A _connect() still in flight
+    // on this bus checks `bus !== this.bus` after each await; a late reply
+    // (StartDiscovery, say) landing while we wait for StopDiscovery below must
+    // see its run as superseded, not set established = true with no bus. And
+    // no advertisement may arrive and re-arm the liveness timer meanwhile.
+    const { bus, adapter, objectManager } = this
+    if (objectManager && this._addedHandler) {
+      try { objectManager.off('InterfacesAdded', this._addedHandler) } catch (e) { /* ignore */ }
     }
+    if (objectManager && this._removedHandler) {
+      try { objectManager.off('InterfacesRemoved', this._removedHandler) } catch (e) { /* ignore */ }
+    }
+    // No RemoveMatch needed: the rule dies with the connection below.
+    if (bus && this._messageHandler) bus.off('message', this._messageHandler)
     this.bus = null
     this.adapter = null
     this.adapterPath = null
@@ -363,6 +357,18 @@ class BluezScanner extends EventEmitter {
     this._messageHandler = null
     this._busErrorHandler = null
     this.devices.clear()
+
+    if (!bus) return
+    try {
+      // Bounded: on a connection that has already closed this call never
+      // settles, and teardown has to finish for the reconnect to happen.
+      if (adapter) {
+        await withTimeout(adapter.StopDiscovery(), STOP_DISCOVERY_TIMEOUT_MS, 'StopDiscovery timed out')
+      }
+    } catch (e) {
+      this.logger.debug(`StopDiscovery error: ${e.message}`)
+    }
+    try { bus.disconnect() } catch (e) { /* ignore */ }
   }
 
   // (Re)arm the discovery-liveness watchdog. Called on every delivered
