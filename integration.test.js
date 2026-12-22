@@ -153,11 +153,12 @@ t('adapter availability: an unpowered adapter is powered on', async () => {
   await scanner.stop()
 })
 
-t('adapter availability: no adapter rejects start()', async () => {
+t('adapter availability: no adapter rejects start() and releases the connection', async () => {
   const fake = await fakeBluez({ adapter: false })
   finallyDo(() => fake.close())
   const scanner = new BluezScanner({ manufacturerId: RUUVI, logger: quietLogger().logger })
   await assert.rejects(scanner.start(), /No BlueZ adapter found/)
+  await waitFor(() => fake.clients.size === 0, 'connection closed')
   await scanner.stop()
 })
 
@@ -169,6 +170,22 @@ t('adapter availability: bluetoothd not running rejects start()', async () => {
   await scanner.stop()
 })
 
+t('no D-Bus socket: start() rejects instead of hanging', async () => {
+  const fake = await fakeBluez()
+  await fake.close() // nothing listens on the address any more
+  const scanner = new BluezScanner({ manufacturerId: RUUVI, logger: quietLogger().logger })
+  await assert.rejects(scanner.start(), /ECONNREFUSED/)
+  assert.equal(scanner.reconnecting, false)
+  await scanner.stop()
+})
+
+t('discovery already started by another client is not an error', async () => {
+  const { fake, scanner } = await startedScanner({ startDiscoveryError: 'org.bluez.Error.InProgress' })
+  finallyDo(() => fake.close())
+  assert.equal(scanner.established, true)
+  await scanner.stop()
+})
+
 t('recovery: connection reset reconnects and data resumes', async () => {
   const { fake, scanner, adverts, log } = await startedScanner({ devices: [{ address: TAG }] })
   finallyDo(() => fake.close())
@@ -177,6 +194,19 @@ t('recovery: connection reset reconnects and data resumes', async () => {
   assert.match(log.error.join('\n'), /dbus error/)
   assert.match(log.info.join('\n'), /reconnected to BlueZ/)
   assert.equal(fake.discovering, true)
+  fake.advertise(TAG, ruuviAd())
+  await waitFor(() => adverts.length === 1, 'advertisement after reconnect')
+  await scanner.stop()
+})
+
+t('recovery: clean close is caught by the liveness watchdog', async () => {
+  const { fake, scanner, adverts } = await startedScanner({ devices: [{ address: TAG }] })
+  finallyDo(() => fake.close())
+  fake.dropClients({ reset: false }) // dbus-next reports no error for this
+  await settle()
+  assert.equal(scanner.reconnecting, false)
+  scanner._onLivenessTimeout() // what the 60 s timer does
+  await waitFor(() => fake.connections === 2 && scanner.established, 'reconnect', 8000)
   fake.advertise(TAG, ruuviAd())
   await waitFor(() => adverts.length === 1, 'advertisement after reconnect')
   await scanner.stop()
